@@ -578,48 +578,52 @@ def step_install_studioone_surfacdata(log):
     return True if installed else False
 
 
-def step_restart_studioone(log):
-    """Closes and reopens Studio One so it scans the new device package.
+def step_close_studioone(log):
+    """Closes Studio One before its device and surface files are replaced.
 
-    Studio One only scans ``devices`` at startup. A running copy is asked to
-    close gracefully first (no /F) so unsaved work can still be saved; if it
-    stays open the setup leaves it alone and tells the user to reopen it.
+    Returns ``None`` when Studio One is not installed, ``"not-running"`` when
+    it was already closed, ``"closed"`` when it was running and closed, and
+    ``False`` when it refused to close.
     """
-    roots = studioone_roots()
-    if not roots:
-        log("Studio One is not installed - restart skipped.")
+    if not studioone_roots():
+        log("Studio One is not installed - skipped.")
         return None
-    exe = os.path.join(roots[0], "Studio One.exe")
     if not studioone_running():
-        log("Studio One is not running - it will load Jarvis Bridge next launch.")
-        return True
-
-    log("Closing Studio One so it can load Jarvis Bridge...")
+        log("Studio One is not running.")
+        return "not-running"
+    log("Closing Studio One so its settings are not overwritten...")
     run(["taskkill", "/IM", "Studio One.exe"])
     for _ in range(40):
         if not studioone_running():
-            break
+            log("Studio One closed.")
+            return "closed"
         time.sleep(0.5)
-    if studioone_running():
-        log("Studio One is still open - close and reopen it to load Jarvis Bridge.")
-        return True
+    log("Studio One is still open - close it and run setup again for the device data.")
+    return False
 
+
+def step_reopen_studioone(log):
+    """Reopens Studio One (as the normal user) so it scans the new device."""
+    roots = studioone_roots()
+    if not roots:
+        return None
+    if studioone_running():
+        return True
+    exe = os.path.join(roots[0], "Studio One.exe")
     try:
         # The setup runs elevated; Explorer launches Studio One back at the
         # user's normal integrity level instead of as administrator.
         subprocess.Popen(["explorer.exe", exe])
     except OSError as error:
         log("Could not reopen Studio One (%s)" % error)
-        return True
+        return False
     for _ in range(60):
         if studioone_running():
-            break
+            log("Studio One restarted with Jarvis Bridge.")
+            return True
         time.sleep(0.5)
-    if studioone_running():
-        log("Studio One restarted with Jarvis Bridge.")
-    else:
-        log("Studio One did not come back up - open it when you are ready.")
-    return True
+    log("Studio One did not come back up - open it when you are ready.")
+    return False
 
 
 def _start_loopmidi(exe):
@@ -1189,6 +1193,10 @@ class Setup(tk.Tk):
                     )
                 )
 
+            # Studio One writes its surface settings on exit, so close it before
+            # replacing the device package and Control Link data.
+            studioone_closed = step_close_studioone(self.log)
+
             studioone_script = step_copy_studioone_script(self.log)
             if studioone_script is None:
                 studioone_detail, studioone_ok = (
@@ -1219,16 +1227,18 @@ class Setup(tk.Tk):
                 )
             )
 
-            restart_ok = step_restart_studioone(self.log)
-            results.append(
-                (
-                    "Studio One restart",
-                    "done"
-                    if restart_ok
-                    else "Studio One not installed - skipped",
-                    True,
-                )
-            )
+            if studioone_closed == "closed":
+                if step_reopen_studioone(self.log):
+                    restart_detail, restart_ok = "restarted", True
+                else:
+                    restart_detail, restart_ok = "open Studio One when ready", True
+            elif studioone_closed == "not-running":
+                restart_detail, restart_ok = "will load on next launch", True
+            elif studioone_closed is None:
+                restart_detail, restart_ok = "Studio One not installed - skipped", True
+            else:
+                restart_detail, restart_ok = "close and reopen Studio One", False
+            results.append(("Studio One restart", restart_detail, restart_ok))
 
             firewall_ok = step_firewall(self.log, exe)
             results.append(
