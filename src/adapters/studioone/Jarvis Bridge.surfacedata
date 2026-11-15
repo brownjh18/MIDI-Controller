@@ -1,0 +1,38 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<SurfaceData surfaceID="{B7E2C4A1-9D3F-4B6E-8A2C-5F1D7E9B3A60}">
+	<SurfaceDeviceAssignment deviceID="{11111111-1111-1111-1111-111111111111}" friendlyName="static">
+		<List x:id="pages">
+			<SurfaceAssignmentPage/>
+		</List>
+	</SurfaceDeviceAssignment>
+	<SurfaceDeviceAssignment deviceID="{B9D410AD-E47D-495E-8AEE-10D2B2987CC7}" friendlyName="Multi Instrument">
+		<List x:id="pages">
+			<SurfaceAssignmentPage/>
+		</List>
+	</SurfaceDeviceAssignment>
+	<SurfaceDeviceAssignment deviceID="{3713E26C-2FCA-4024-9F25-17E9D2BE2B9A}" friendlyName="Presence">
+		<List x:id="pages">
+			<SurfaceAssignmentPage/>
+		</List>
+	</SurfaceDeviceAssignment>
+	<SurfaceDeviceAssignment deviceID="{ED57BD72-5C60-467E-A64D-D2F400758B6F}" friendlyName="Pro-Q 4">
+		<List x:id="pages">
+			<SurfaceAssignmentPage/>
+		</List>
+	</SurfaceDeviceAssignment>
+	<SurfaceDeviceAssignment deviceID="{56535446-7241-7266-7265-736820616972}" friendlyName="Slate Digital Fresh Air">
+		<List x:id="pages">
+			<SurfaceAssignmentPage/>
+		</List>
+	</SurfaceDeviceAssignment>
+	<SurfaceDeviceAssignment deviceID="{ABCDEF01-9182-FAEB-5876-6F785870726F}" friendlyName="Nuro Audio Xvox Pro">
+		<List x:id="pages">
+			<SurfaceAssignmentPage/>
+		</List>
+	</SurfaceDeviceAssignment>
+	<SurfaceDeviceAssignment deviceID="{22222222-2222-2222-2222-222222222222}" friendlyName="Channel Controls">
+		<List x:id="pages">
+			<SurfaceAssignmentPage/>
+		</List>
+	</SurfaceDeviceAssignment>
+</SurfaceData>

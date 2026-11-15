@@ -49,10 +49,23 @@ foreach ($f in $studioFiles) {
         Copy-Item $srcPath (Join-Path "$payload\StudioOne" $f) -Force
     }
 }
-# Always include the current Control Link surface data from the local Studio One profile when available.
-$surfaceData = "C:\Users\brown\AppData\Roaming\PreSonus\Studio One 6\Surface Data[1]\Jarvis Bridge.surfacedata"
-if (Test-Path $surfaceData) {
-    Copy-Item $surfaceData "$payload\StudioOne\Jarvis Bridge.surfacedata" -Force
+# The Control Link surface data ships with the repo and is refreshed from the
+# local Studio One profile when one exists. Square brackets are wildcards to
+# PowerShell, so these paths must use -LiteralPath or the copy silently fails.
+$surfaceDataCandidates = @(
+    (Join-Path $env:APPDATA "PreSonus\Studio One 6\Surface Data[1]\Jarvis Bridge.surfacedata"),
+    (Join-Path $env:APPDATA "PreSonus\Studio One 5\Surface Data[1]\Jarvis Bridge.surfacedata"),
+    (Join-Path $env:APPDATA "PreSonus\Studio One 7\Surface Data[1]\Jarvis Bridge.surfacedata"),
+    (Join-Path $studioSrc "Jarvis Bridge.surfacedata")
+)
+foreach ($surfaceData in $surfaceDataCandidates) {
+    if (Test-Path -LiteralPath $surfaceData) {
+        Copy-Item -LiteralPath $surfaceData "$payload\StudioOne\Jarvis Bridge.surfacedata" -Force
+        break
+    }
+}
+if (-not (Test-Path -LiteralPath "$payload\StudioOne\Jarvis Bridge.surfacedata")) {
+    throw "Jarvis Bridge.surfacedata is missing (Studio One Control Link data)"
 }
 # Optional skin assets
 if (Test-Path "$studioSrc\skin") {

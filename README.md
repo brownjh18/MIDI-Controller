@@ -15,8 +15,8 @@ Use the single all-in-one installer: **`MidiBridgeSetup.exe`**
 
 1. Download `MidiBridgeSetup.exe` from the [GitHub release](https://github.com/brownjh18/MIDI-Controller/releases).
 2. Run it on the Windows PC that runs your DAW. It requests **administrator** permission (UAC) so it can install/configure required components.
-3. The installer sets up the bridge and supported DAW integrations/components (including virtual MIDI/driver components such as **loopMIDI** when needed, firewall access for the app connection, DAW scripts/devices/surface data for supported DAWs, and starts/configures the bridge as applicable).
-4. When installation completes, keep the bridge running (it listens for the app on **TCP port 8765**).
+3. The installer performs the whole setup: it installs the virtual MIDI driver and the **loopMIDI** tray app, creates the **`loopMIDI Port`** that Studio One uses, opens firewall access for the app, installs the **Ableton Live** remote script, installs the **Studio One** Jarvis Bridge device package plus its Control Link surface data, creates shortcuts (including start-at-sign-in), and starts the bridge.
+4. When installation completes, keep the bridge running (it listens for the app on **TCP port 8765**). The setup reports each item on its checklist; items for DAWs that are not installed are skipped rather than failed.
 
 > If Windows Firewall or security software blocks the connection, allow **MidiBridge** / inbound **TCP 8765** on the networks you use (the installer attempts to configure this).
 
@@ -41,8 +41,8 @@ Use the single all-in-one installer: **`MidiBridgeSetup.exe`**
 ## Ableton Live — setup and connection (finished)
 
 ### Install/configure (Windows)
-1. Run **`MidiBridgeSetup.exe`** on the PC (recommended). It installs the bridge and the Ableton integration components (including the **`AbletonBridgeMixer`** control surface script).
-2. Ensure the virtual MIDI port used by the integration is available and running (commonly **`AbletonBridge`** via **loopMIDI**). The installer can set up/install required MIDI components.
+1. Run **`MidiBridgeSetup.exe`** on the PC (recommended). It installs the bridge and copies the **`AbletonBridgeMixer`** remote script into Live's User Library (and into each installed Live version's remote-scripts folder).
+2. The installer also sets up loopMIDI and starts the bridge, which hosts the **`AbletonBridge`** MIDI port.
 3. Start or **restart Ableton Live** after installation if Live was open (Live scans control surfaces at startup).
 
 ### Ableton Live settings
@@ -62,9 +62,9 @@ Use the single all-in-one installer: **`MidiBridgeSetup.exe`**
 ## Studio One — setup and connection (finished)
 
 ### Install/configure (Windows)
-1. Run **`MidiBridgeSetup.exe`** on the PC (recommended). It installs the bridge and the Studio One integration (e.g. **Jarvis Bridge** device/component and required surface/control-link data).
-2. Ensure the virtual MIDI port used by the integration exists and is running (commonly **`loopMIDI Port`**).
-3. Start or **restart Studio One** after installation so it loads the installed device/surface data.
+1. Run **`MidiBridgeSetup.exe`** on the PC (recommended). It installs the **Jarvis Bridge** device package into Studio One's `devices\Jarvis\JarvisBridge` folder and copies the Control Link surface data into your Studio One profile.
+2. The installer also installs/starts loopMIDI and creates the **`loopMIDI Port`** that the surface uses, so no manual loopMIDI setup is needed.
+3. If Studio One was running, the setup closes and reopens it so the new device is scanned; otherwise it loads the next time Studio One starts.
 
 ### Studio One settings
 1. Open **Studio One → Options/Preferences → External Devices** (or MIDI device/surface configuration).

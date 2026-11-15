@@ -49,24 +49,36 @@ SCRIPT_FOLDER = "AbletonBridgeMixer"
 REAPER_PAYLOAD = "ReaperScripts"
 LOOPMIDI_URL = "https://www.tobias-erichsen.de/wp-content/uploads/2020/01/loopMIDISetup_1_0_16_27.zip"
 LOOPMIDI_PAGE = "https://www.tobias-erichsen.de/software/loopmidi.html"
-DRIVER_DLL = os.path.join(
-    os.environ.get("SystemRoot", r"C:\Windows"), "System32", "teVirtualMIDI64.dll"
+DRIVER_DLLS = (
+    os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "System32", "teVirtualMIDI64.dll"
+    ),
+    os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "System32", "teVirtualMIDI.dll"
+    ),
 )
-# Studio One side: where the companion script and the Control Link surface data live.
-STUDIOONE_INSTALL_ROOT = os.path.join(
-    os.environ.get("ProgramFiles", r"C:\Program Files"),
-    "PreSonus",
-    "Studio One 6",
-)
-STUDIOONE_SCRIPTS_DIR = os.path.join(STUDIOONE_INSTALL_ROOT, "Scripts")
-STUDIOONE_SURFACE_DATA_DIR = os.path.join(
-    os.environ.get("APPDATA", os.path.join(os.path.expanduser("~"), "AppData", "Roaming")),
-    "PreSonus",
-    "Studio One 6",
-    "Surface Data[1]",
-)
+# Studio One side: the device package lives under the Studio One install and the
+# Control Link surface data lives in the per-user profile. Both must be in place
+# before Studio One starts, or the Jarvis Bridge surface is never registered.
 SURFACEDATA_NAME = "Jarvis Bridge.surfacedata"
-STUDIOONE_EXE = os.path.join(STUDIOONE_INSTALL_ROOT, "Studio One.exe")
+STUDIOONE_DEVICE_FILES = (
+    ("metainfo.xml", "metainfo.xml"),
+    ("classfactory.xml", "classfactory.xml"),
+    ("jarvisbridge.device", "JarvisBridge.device"),
+    ("jarvisbridge.js", "jarvisbridge.js"),
+    ("jarvisbridge.surface.xml", "JarvisBridge.surface.xml"),
+    ("JarvisBridgeDevice.js", "JarvisBridgeDevice.js"),
+    ("JarvisBridgeComponent.js", "JarvisBridgeComponent.js"),
+    ("JarvisBridgeControls.surface.xml", "JarvisBridgeControls.surface.xml"),
+    ("JarvisBridgeMappings.surface.xml", "JarvisBridgeMappings.surface.xml"),
+    ("JarvisBridge.txt", "JarvisBridge.txt"),
+    (os.path.join("skin", "skin.xml"), os.path.join("skin", "skin.xml")),
+)
+STUDIOONE_DEVICE_DIRS = ("devices", "Jarvis", "JarvisBridge")
+# Studio One's surface talks to a loopMIDI port with this exact name.
+LOOPMIDI_PORT = "loopMIDI Port"
+LOOPMIDI_REG_PATH = r"Software\Tobias Erichsen\loopMIDI\Ports"
+LOOPMIDI_SETUP_ARGS = ("/quiet", "/norestart")
 
 
 # ----------------------------------------------------------------------
@@ -135,11 +147,134 @@ def live_install_roots():
     return found
 
 
+def studioone_roots():
+    """Every installed Studio One version (5, 6, 7, ...) under Program Files."""
+    roots = []
+    seen = set()
+    for base in (
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+    ):
+        presonus = os.path.join(base, "PreSonus")
+        if not os.path.isdir(presonus):
+            continue
+        try:
+            names = os.listdir(presonus)
+        except OSError:
+            continue
+        for name in names:
+            if not name.lower().startswith("studio one"):
+                continue
+            root = os.path.join(presonus, name)
+            if root.lower() in seen:
+                continue
+            if os.path.isfile(os.path.join(root, "Studio One.exe")):
+                seen.add(root.lower())
+                roots.append(root)
+    return roots
+
+
+def studioone_profile_root(root):
+    """C:\\Program Files\\PreSonus\\Studio One 6 -> %APPDATA%\\PreSonus\\Studio One 6"""
+    return os.path.join(
+        os.environ.get(
+            "APPDATA", os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+        ),
+        "PreSonus",
+        os.path.basename(root),
+    )
+
+
+def studioone_surface_data_dir(root):
+    return os.path.join(studioone_profile_root(root), "Surface Data[1]")
+
+
+def loopmidi_exe():
+    """Path to the loopMIDI tray app, when it is installed."""
+    candidates = []
+    for base in (
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("LOCALAPPDATA", ""),
+    ):
+        if base:
+            candidates.append(
+                os.path.join(base, "Tobias Erichsen", "loopMIDI", "loopMIDI.exe")
+            )
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
+def process_running(image):
+    """True when a process with this image name is running."""
+    try:
+        done = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq " + image, "/NH", "/FO", "CSV"],
+            capture_output=True,
+            text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError:
+        return False
+    return image.lower() in (done.stdout or "").lower()
+
+
+class _MIDIOUTCAPSW(ctypes.Structure):
+    _fields_ = [
+        ("wMid", ctypes.c_ushort),
+        ("wPid", ctypes.c_ushort),
+        ("vDriverVersion", ctypes.c_uint),
+        ("szPname", ctypes.c_wchar * 32),
+        ("wTechnology", ctypes.c_ushort),
+        ("wVoices", ctypes.c_ushort),
+        ("wNotes", ctypes.c_ushort),
+        ("wChannelMask", ctypes.c_ushort),
+        ("dwSupport", ctypes.c_uint),
+    ]
+
+
+def midi_output_names():
+    """Names of the MIDI outputs Windows currently exposes."""
+    try:
+        winmm = ctypes.WinDLL("winmm")
+        winmm.midiOutGetNumDevs.restype = ctypes.c_uint
+        names = []
+        for index in range(winmm.midiOutGetNumDevs()):
+            caps = _MIDIOUTCAPSW()
+            if (
+                winmm.midiOutGetDevCapsW(
+                    index, ctypes.byref(caps), ctypes.sizeof(caps)
+                )
+                == 0
+            ):
+                names.append(caps.szPname)
+        return names
+    except Exception:
+        return []
+
+
 def is_admin():
     try:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         return False
+
+
+def relaunch_elevated():
+    """Starts this same setup with the UAC prompt, keeping its arguments.
+
+    Returns the ShellExecute result (>32 means it started).
+    """
+    if getattr(sys, "frozen", False):
+        target = sys.executable
+        arguments = sys.argv[1:]
+    else:
+        target = sys.executable
+        arguments = [os.path.abspath(__file__)] + sys.argv[1:]
+    params = subprocess.list2cmdline(arguments) if arguments else None
+    return ctypes.windll.shell32.ShellExecuteW(None, "runas", target, params, None, 1)
 
 
 def port_open(port=PORT):
@@ -150,18 +285,7 @@ def port_open(port=PORT):
 
 def studioone_running():
     """True when Studio One is currently running."""
-    try:
-        import subprocess as _sp
-
-        done = _sp.run(
-            ["tasklist", "/FI", "IMAGENAME eq Studio One.exe", "/NH", "/FO", "CSV"],
-            capture_output=True,
-            text=True,
-            creationflags=getattr(_sp, "CREATE_NO_WINDOW", 0),
-        )
-    except Exception:
-        return False
-    return "Studio One.exe" in (done.stdout or "")
+    return process_running("Studio One.exe")
 
 
 def run(command):
@@ -339,7 +463,11 @@ def step_copy_reaper_script(log):
     if not os.path.isdir(source):
         log("REAPER script was not bundled - skipped.")
         return None
-    scripts = os.path.join(os.environ.get("APPDATA", ""), "REAPER", "Scripts")
+    reaper_root = os.path.join(os.environ.get("APPDATA", ""), "REAPER")
+    if not os.path.isdir(reaper_root):
+        log("REAPER was not found - skipped.")
+        return None
+    scripts = os.path.join(reaper_root, "Scripts")
     target = os.path.join(scripts, "JarvisBridge")
     os.makedirs(target, exist_ok=True)
     shutil.copy2(
@@ -378,94 +506,227 @@ def step_copy_reaper_script(log):
 
 
 def step_copy_studioone_script(log):
-    """Installs the Studio One companion script and its startup loader.
+    """Installs the Jarvis Bridge device package into every Studio One version.
 
-    It uses the FrameworkService category, which is auto-started when Studio
-    One starts. The service reads commands.json and writes state.json, then
-    exposes itself via Host.Objects.registerObject so other scripts can query
-    the current DAW state.
+    Studio One discovers control surfaces by scanning
+    ``<install>\\devices\\<vendor>\\<device>`` at startup, so the package must
+    live under ``devices\\Jarvis\\JarvisBridge`` - not in ``Scripts``. Every
+    file the device definition references (both surface XMLs, the component
+    and device scripts) has to be present or Studio One silently ignores it.
     """
     source = payload("StudioOne")
     if not os.path.isdir(source):
-        log("Studio One script was not bundled - skipped.")
+        log("Studio One package was not bundled - skipped.")
         return None
-    scripts = os.path.join(
-        os.environ.get("ProgramFiles", r"C:\Program Files"),
-        "PreSonus",
-        "Studio One 6",
-        "Scripts",
-    )
-    target = os.path.join(scripts, "JarvisBridge")
-    os.makedirs(target, exist_ok=True)
-    for file in (
-        "metainfo.xml",
-        "classfactory.xml",
-        "jarvisbridge.device",
-        "jarvisbridge.js",
-        "jarvisbridge.surface.xml",
-        "JarvisBridgeDevice.js",
-        "JarvisBridgeComponent.js",
-        "JarvisBridge.txt",
-        "skin/skin.xml",
-    ):
-        src_path = os.path.join(source, file)
-        dst_path = os.path.join(target, file)
-        if os.path.isfile(src_path):
-            shutil.copy2(src_path, dst_path)
-    log("Studio One script installed to %s" % target)
-    return target
+    roots = studioone_roots()
+    if not roots:
+        log("Studio One was not found - skipped (install it, then run setup again).")
+        return None
+
+    installed = []
+    for root in roots:
+        target = os.path.join(root, *STUDIOONE_DEVICE_DIRS)
+        try:
+            os.makedirs(target, exist_ok=True)
+            for source_name, target_name in STUDIOONE_DEVICE_FILES:
+                src_path = os.path.join(source, source_name)
+                if not os.path.isfile(src_path):
+                    continue
+                dst_path = os.path.join(target, target_name)
+                parent = os.path.dirname(dst_path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                shutil.copy2(src_path, dst_path)
+        except OSError as error:
+            log("Could not write the Studio One device to %s (%s)" % (target, error))
+            continue
+        installed.append(target)
+        log("Studio One device installed to %s" % target)
+
+    if not installed:
+        return False
+    return installed[0]
 
 
 def step_install_studioone_surfacdata(log):
     """Installs the Studio One Control Link surface data for the bridge.
 
-    The surfacedata file carries the Mackie-Control surface associations that
-    Studio One uses to fill the generic parameter strips (titles + values) of
-    the focused plugin. Without a valid surfacedata the Control Link fill stays
-    empty and the phone controller has no device parameters to show.
+    The surfacedata file carries the surface associations Studio One uses to
+    fill the generic parameter strips (titles + values) of the focused plugin.
+    Without it the Control Link fill stays empty and the app has no device
+    parameters to show. Studio One keeps one copy per installed version.
     """
     source = payload("StudioOne", SURFACEDATA_NAME)
-    fallback = os.path.join(SURFACE_DATA_DIR, SURFACEDATA_NAME)
     if not os.path.isfile(source):
-        source = fallback
-    if not os.path.isfile(source):
-        log("Studio One surface data was not bundled - skipped.")
+        log("Studio One Control Link data was not bundled - skipped.")
         return False
-    try:
-        os.makedirs(SURFACE_DATA_DIR, exist_ok=True)
-        shutil.copy2(source, os.path.join(SURFACE_DATA_DIR, SURFACEDATA_NAME))
-        log(
-            "Studio One Control Link surface data installed to %s"
-            % SURFACE_DATA_DIR
-        )
-        return True
-    except OSError as error:
-        log("Studio One surface data install skipped (%s)" % error)
-        return False
+    roots = studioone_roots()
+    if not roots:
+        log("Studio One was not found - Control Link data skipped.")
+        return None
+
+    installed = False
+    for root in roots:
+        target_dir = studioone_surface_data_dir(root)
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+            shutil.copy2(source, os.path.join(target_dir, SURFACEDATA_NAME))
+            log("Studio One Control Link data installed to %s" % target_dir)
+            installed = True
+        except OSError as error:
+            log("Studio One Control Link data skipped for %s (%s)" % (root, error))
+    return True if installed else False
 
 
 def step_restart_studioone(log):
-    """Fully restarts Studio One so it reloads the bridge component and the
-    freshly installed Control Link surface data."""
-    if not os.path.isfile(STUDIOONE_EXE):
-        log("Studio One exe not found - restart skipped.")
-        return False
-    log("Restarting Studio One...")
-    run(["taskkill", "/IM", "Studio One.exe", "/F"])
-    for _ in range(30):
+    """Closes and reopens Studio One so it scans the new device package.
+
+    Studio One only scans ``devices`` at startup. A running copy is asked to
+    close gracefully first (no /F) so unsaved work can still be saved; if it
+    stays open the setup leaves it alone and tells the user to reopen it.
+    """
+    roots = studioone_roots()
+    if not roots:
+        log("Studio One is not installed - restart skipped.")
+        return None
+    exe = os.path.join(roots[0], "Studio One.exe")
+    if not studioone_running():
+        log("Studio One is not running - it will load Jarvis Bridge next launch.")
+        return True
+
+    log("Closing Studio One so it can load Jarvis Bridge...")
+    run(["taskkill", "/IM", "Studio One.exe"])
+    for _ in range(40):
         if not studioone_running():
             break
-        time.sleep(1.0)
-    os.startfile(STUDIOONE_EXE)
-    for _ in range(30):
+        time.sleep(0.5)
+    if studioone_running():
+        log("Studio One is still open - close and reopen it to load Jarvis Bridge.")
+        return True
+
+    try:
+        # The setup runs elevated; Explorer launches Studio One back at the
+        # user's normal integrity level instead of as administrator.
+        subprocess.Popen(["explorer.exe", exe])
+    except OSError as error:
+        log("Could not reopen Studio One (%s)" % error)
+        return True
+    for _ in range(60):
         if studioone_running():
             break
-        time.sleep(1.0)
+        time.sleep(0.5)
     if studioone_running():
-        log("Studio One restarted.")
-        return True
-    log("Studio One did not come back up - restart may need a manual launch.")
+        log("Studio One restarted with Jarvis Bridge.")
+    else:
+        log("Studio One did not come back up - open it when you are ready.")
+    return True
+
+
+def _start_loopmidi(exe):
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = 6  # minimised to the tray
+    subprocess.Popen([exe], startupinfo=info, close_fds=True)
+
+
+def _wait_for_loopmidi_port(seconds=20):
+    wanted = LOOPMIDI_PORT.lower()
+    for _ in range(seconds * 2):
+        if wanted in [name.lower() for name in midi_output_names()]:
+            return True
+        time.sleep(0.5)
     return False
+
+
+def step_ensure_loopmidi(log):
+    """Makes sure loopMIDI hosts the port Studio One talks to.
+
+    loopMIDI keeps its port list in the registry and only materialises the
+    ports while its tray app is running. Adding the value and starting the app
+    is what makes ``loopMIDI Port`` exist for the Jarvis Bridge surface.
+    """
+    exe = loopmidi_exe()
+    if not exe:
+        log("loopMIDI is not installed - port setup skipped.")
+        return None
+
+    try:
+        import winreg
+
+        key = winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, LOOPMIDI_REG_PATH, 0, winreg.KEY_SET_VALUE
+        )
+        winreg.SetValueEx(key, LOOPMIDI_PORT, 0, winreg.REG_DWORD, 1)
+        winreg.CloseKey(key)
+        log("loopMIDI port '%s' configured." % LOOPMIDI_PORT)
+    except OSError as error:
+        log("Could not configure the loopMIDI port (%s)" % error)
+
+    already_running = process_running("loopMIDI.exe")
+    if not already_running:
+        try:
+            _start_loopmidi(exe)
+            log("loopMIDI started.")
+        except OSError as error:
+            log("Could not start loopMIDI (%s)" % error)
+            return False
+
+    if _wait_for_loopmidi_port():
+        log("MIDI port '%s' is available." % LOOPMIDI_PORT)
+        return True
+
+    if already_running:
+        # loopMIDI only reads its port list at startup, so an already-running
+        # instance will not see the value we just wrote until it restarts.
+        log("Restarting loopMIDI so it picks up the new port...")
+        run(["taskkill", "/IM", "loopMIDI.exe", "/F"])
+        time.sleep(1.0)
+        try:
+            _start_loopmidi(exe)
+        except OSError as error:
+            log("Could not restart loopMIDI (%s)" % error)
+            return False
+        if _wait_for_loopmidi_port():
+            log("MIDI port '%s' is available." % LOOPMIDI_PORT)
+            return True
+
+    log(
+        "The '%s' port is not visible yet - restart loopMIDI if Studio One "
+        "cannot see it." % LOOPMIDI_PORT
+    )
+    return False
+
+
+def step_loopmidi_startup(log):
+    """Starts loopMIDI at sign-in so its port exists before Studio One boots."""
+    exe = loopmidi_exe()
+    if not exe:
+        return None
+    startup = os.path.join(
+        os.environ.get("APPDATA", ""),
+        "Microsoft",
+        "Windows",
+        "Start Menu",
+        "Programs",
+        "Startup",
+    )
+    if not os.path.isdir(startup):
+        return None
+    try:
+        if any(
+            name.lower().endswith(".lnk") and "loopmidi" in name.lower()
+            for name in os.listdir(startup)
+        ):
+            log("loopMIDI already starts with Windows.")
+            return True
+    except OSError:
+        pass
+    ok = make_shortcut(
+        os.path.join(startup, "loopMIDI.lnk"), exe, os.path.dirname(exe)
+    )
+    if ok:
+        log("loopMIDI will start with Windows.")
+    return ok
 
 
 def step_firewall(log, exe=None):
@@ -587,12 +848,13 @@ def step_shortcuts(exe, log):
 
 def stop_old_bridge(log):
     """Closes a bridge from an earlier copy so the installed one can take over."""
-    if not port_open():
+    running = process_running(BRIDGE_EXE)
+    if not running and not port_open():
         return True
     log("An older bridge is running - restarting it from the installed copy.")
     run(["taskkill", "/IM", BRIDGE_EXE, "/F"])
     for _ in range(20):
-        if not port_open():
+        if not process_running(BRIDGE_EXE) and not port_open():
             return True
         time.sleep(0.5)
     return False
@@ -613,20 +875,24 @@ def step_start(exe, log):
 
 
 def driver_installed():
-    return os.path.isfile(DRIVER_DLL)
+    return any(os.path.isfile(path) for path in DRIVER_DLLS)
 
 
 def ensure_midi_driver(log):
     """Installs loopMIDI's virtual MIDI driver when the laptop has none.
 
-    The bridge creates the "AbletonBridge" port itself through that driver, so
-    this is the only third-party piece the setup needs.
+    The bridge creates the "AbletonBridge" port itself through that driver, and
+    Studio One needs the loopMIDI tray app for its "loopMIDI Port", so this is
+    the only third-party piece the setup needs.
     """
-    if driver_installed():
+    if driver_installed() and loopmidi_exe():
         log("Virtual MIDI driver already installed.")
         return True
+    if driver_installed():
+        log("Virtual MIDI driver found - installing the loopMIDI app...")
+    else:
+        log("Installing the virtual MIDI driver (loopMIDI)...")
 
-    log("Installing the virtual MIDI driver (loopMIDI)...")
     work = tempfile.mkdtemp(prefix="midibridge-driver-")
     try:
         archive = payload("loopMIDISetup.zip")
@@ -649,12 +915,15 @@ def ensure_midi_driver(log):
             return False
 
         # loopMIDI ships a WiX bundle: /quiet is its silent switch.
-        subprocess.run([setup_exe, "/quiet", "/norestart"], check=False)
+        subprocess.run([setup_exe, *LOOPMIDI_SETUP_ARGS], check=False)
         for _ in range(60):
-            if driver_installed():
+            if driver_installed() and loopmidi_exe():
                 log("Virtual MIDI driver installed.")
                 return True
             time.sleep(1)
+        if driver_installed():
+            log("The driver is installed; loopMIDI itself may need a manual start.")
+            return True
         log("The driver has not appeared yet - a reboot may be required.")
         return False
     except Exception as error:
@@ -757,7 +1026,7 @@ class Setup(tk.Tk):
         ).pack(anchor="w")
         tk.Label(
             head,
-            text="Lets the controller app on your phone drive Ableton Live over Wi-Fi.",
+            text="Lets the controller app on your phone drive Ableton Live and Studio One over Wi-Fi.",
             bg="#14161a",
             fg="#8d97a6",
             font=("Segoe UI", 10),
@@ -823,14 +1092,7 @@ class Setup(tk.Tk):
 
     def relaunch_admin(self):
         """Same exe, this time with the UAC prompt, so every step can run."""
-        if getattr(sys, "frozen", False):
-            target, params = sys.executable, None
-        else:
-            target, params = sys.executable, '"%s"' % os.path.abspath(__file__)
-        result = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", target, params, None, 1
-        )
-        if result > 32:
+        if relaunch_elevated() > 32:
             self.destroy()
 
     def install_driver(self):
@@ -882,6 +1144,19 @@ class Setup(tk.Tk):
                 )
             )
 
+            # loopMIDI's tray app hosts the port Studio One talks to. Configure
+            # and start it before Studio One is touched.
+            loopmidi_ok = step_ensure_loopmidi(self.log)
+            if loopmidi_ok is None:
+                loopmidi_detail = "not installed - skipped"
+            elif loopmidi_ok:
+                loopmidi_detail = "'%s' ready" % LOOPMIDI_PORT
+            else:
+                loopmidi_detail = "not visible yet"
+            results.append(
+                ("loopMIDI port", loopmidi_detail, loopmidi_ok is not False)
+            )
+
             # Stop the old bridge first: a running exe keeps a lock that makes
             # replacing it fail on Windows.
             stop_old_bridge(self.log)
@@ -889,22 +1164,57 @@ class Setup(tk.Tk):
             exe = step_copy_bridge(self.log)
             results.append(("Bridge program", shorten(exe), True))
 
-            script = step_copy_script(self.log)
-            results.append(("Ableton remote script", shorten(script), True))
+            try:
+                script = step_copy_script(self.log)
+                results.append(("Ableton remote script", shorten(script), True))
+            except OSError as error:
+                self.log("Ableton script could not be installed (%s)" % error)
+                results.append(("Ableton remote script", "could not be installed", False))
 
-            reaper_script = step_copy_reaper_script(self.log)
-            if reaper_script:
-                results.append(("REAPER script", shorten(reaper_script), True))
+            try:
+                reaper_script = step_copy_reaper_script(self.log)
+            except OSError as error:
+                self.log("REAPER script could not be installed (%s)" % error)
+                reaper_script = False
+            if reaper_script is False:
+                results.append(("REAPER script", "could not be installed", False))
+            else:
+                results.append(
+                    (
+                        "REAPER script",
+                        shorten(reaper_script)
+                        if reaper_script
+                        else "REAPER not installed - skipped",
+                        True,
+                    )
+                )
 
             studioone_script = step_copy_studioone_script(self.log)
-            if studioone_script:
-                results.append(("Studio One script", shorten(studioone_script), True))
+            if studioone_script is None:
+                studioone_detail, studioone_ok = (
+                    "Studio One not installed - skipped",
+                    True,
+                )
+            elif studioone_script is False:
+                studioone_detail, studioone_ok = "could not be installed", False
+            else:
+                studioone_detail, studioone_ok = shorten(studioone_script), True
+            results.append(("Studio One device", studioone_detail, studioone_ok))
 
             surfacedata_ok = step_install_studioone_surfacdata(self.log)
+            if surfacedata_ok is None:
+                surfacedata_detail, surfacedata_ok = (
+                    "not needed - skipped",
+                    True,
+                )
+            elif surfacedata_ok:
+                surfacedata_detail, surfacedata_ok = "installed", True
+            else:
+                surfacedata_detail, surfacedata_ok = "could not be installed", False
             results.append(
                 (
                     "Studio One Control Link data",
-                    "installed" if surfacedata_ok else "skipped",
+                    surfacedata_detail,
                     surfacedata_ok,
                 )
             )
@@ -913,8 +1223,10 @@ class Setup(tk.Tk):
             results.append(
                 (
                     "Studio One restart",
-                    "done" if restart_ok else "skipped",
-                    restart_ok,
+                    "done"
+                    if restart_ok
+                    else "Studio One not installed - skipped",
+                    True,
                 )
             )
 
@@ -922,7 +1234,7 @@ class Setup(tk.Tk):
             results.append(
                 (
                     "Firewall",
-                    "port %d open on private networks" % PORT
+                    "port %d open on all networks" % PORT
                     if firewall_ok
                     else "skipped - needs administrator",
                     firewall_ok,
@@ -931,7 +1243,13 @@ class Setup(tk.Tk):
 
             menu_ok, startup_ok = step_shortcuts(exe, self.log)
             results.append(("Start Menu shortcut", APP_NAME, menu_ok))
-            results.append(("Starts with Windows", "runs at sign-in", startup_ok))
+            results.append(("Starts with Windows", "bridge runs at sign-in", startup_ok))
+
+            loopmidi_startup = step_loopmidi_startup(self.log)
+            if loopmidi_startup is not None:
+                results.append(
+                    ("loopMIDI at sign-in", "starts with Windows", loopmidi_startup)
+                )
 
             running_ok = step_start(exe, self.log)
             results.append(
@@ -985,7 +1303,7 @@ class Setup(tk.Tk):
         if failures:
             tk.Label(
                 self.checklist_frame,
-                text="Restart the setup as administrator to add the crossed-out items.",
+                text="Review the log above for the crossed-out items.",
                 bg="#0d0f12",
                 fg="#95897a",
                 font=("Segoe UI", 8),
@@ -1032,19 +1350,20 @@ class Setup(tk.Tk):
         turn.pack(fill="x", padx=8, pady=(12, 10))
         tk.Label(
             turn,
-            text="One step left, inside Ableton Live",
+            text="Final step, inside your DAW",
             bg="#1e1a10",
             fg="#e2b25f",
             font=("Segoe UI", 9, "bold"),
             anchor="w",
         ).pack(fill="x", padx=8, pady=(8, 2))
         for line in (
-            "Exit Ableton Live completely (if it is open), then reopen it:",
-            "the control surface list is only scanned at startup.",
-            "Preferences > Link, Tempo & MIDI",
-            "Control Surface:  AbletonBridgeMixer",
-            "(spelled like that - it sits under the A's, above Push)",
-            "Input / Output:   AbletonBridge",
+            "Ableton Live - Preferences > Link, Tempo & MIDI",
+            "  Control Surface:  AbletonBridgeMixer",
+            "  Input / Output:   AbletonBridge",
+            "Studio One - Options > External Devices > Add Device",
+            "  Jarvis Bridge (Surface)",
+            "  Receive From / Send To:  loopMIDI Port",
+            "Restart the DAW after changing these settings.",
         ):
             tk.Label(
                 turn,
@@ -1071,14 +1390,7 @@ class Setup(tk.Tk):
 def main():
     if not is_admin() and "--no-elevate" not in sys.argv:
         # Re-launch with the UAC prompt so the firewall rule can be added.
-        if getattr(sys, "frozen", False):
-            target, params = sys.executable, None
-        else:
-            target, params = sys.executable, '"%s"' % os.path.abspath(__file__)
-        result = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", target, params, None, 1
-        )
-        if result > 32:
+        if relaunch_elevated() > 32:
             return
         # The user declined the prompt: carry on unsigned rather than refuse.
     if not os.path.isfile(payload(BRIDGE_EXE)):
